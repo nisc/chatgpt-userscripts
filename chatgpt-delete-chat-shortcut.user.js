@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Delete Chat Shortcut
 // @namespace    nisc
-// @version      2025.06.09-A
+// @version      2026.12.16-A
 // @description  Delete ChatGPT chat with only Cmd/Ctrl+Shift+Delete, auto-confirms popup
 // @homepageURL  https://github.com/nisc/chatgpt-userscripts/
 // @downloadURL  https://raw.githubusercontent.com/nisc/chatgpt-userscripts/main/chatgpt-delete-chat-shortcut.user.js
@@ -15,47 +15,72 @@
 (function() {
   'use strict';
 
-  // Check if user is on macOS using modern userAgentData API, falling back to userAgent string
   const IS_MAC = navigator.userAgentData?.platform === 'macOS' || /Mac/i.test(navigator.userAgent);
   const META = IS_MAC ? 'metaKey' : 'ctrlKey';
+  let deleting = false;
 
-  /**
-   * Find a button element by matching its text content against a regex
-   * @param {RegExp} regex - Regular expression to match button text
-   * @returns {HTMLButtonElement|undefined} The found button or undefined
-   */
-  const findButtonByText = (regex) =>
-    Array.from(document.querySelectorAll('button')).find(b => regex.test(b.textContent || ''));
+  const findByText = (root, selector, regex) =>
+    Array.from(root.querySelectorAll(selector)).find(el => regex.test(el.textContent.trim()));
 
-  /**
-   * Check if we're on a chat page (not settings or home)
-   * @returns {boolean} True if on an active chat page
-   */
-  const isChatPage = () =>
-    (window.location.pathname.startsWith('/c/') || window.location.search.includes('temporary-chat=true')) &&
-    !window.location.hash.startsWith('#settings');
+  // Allow React time to render menus and confirmation dialogs.
+  const waitFor = async (find, url) => {
+    for (let i = 0; i < 40 && location.href === url; i++) {
+      const element = find();
+      if (element) return element;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  };
 
-  // Listen for the keyboard shortcut
-  document.addEventListener('keydown', e => {
-    if (!isChatPage()) return;
+  document.addEventListener('keydown', async e => {
+    const chatId = location.pathname.match(/\/c\/([^/]+)\/?$/)?.[1];
+    if ((!chatId && !location.search.includes('temporary-chat=true')) ||
+        location.hash.startsWith('#settings')) return;
 
-    // Ignore if we're in a text input
     const tgt = document.activeElement;
     if (['INPUT', 'TEXTAREA'].includes(tgt.tagName) || tgt.isContentEditable) return;
+    if (e.key !== 'Delete' || !e[META] || !e.shiftKey || e.altKey) return;
 
-    // Check for Cmd/Ctrl+Shift+Delete
-    if (e.key === 'Delete' && e[META] && e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      const btn = findButtonByText(/delete chat/i);
-      if (btn) btn.click();
-      else console.warn('[ChatGPT Delete] button not found');
+    e.preventDefault();
+    if (deleting || e.repeat || document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+    deleting = true;
+    const url = location.href;
+
+    try {
+      // Find the sidebar row for this exact conversation, including project chats.
+      const rows = Array.from(document.querySelectorAll('[data-sidebar-archive-chatgpt-id]'));
+      const row = rows.find(el => el.dataset.sidebarArchiveChatgptId === chatId && el.getClientRects().length);
+      const trigger = row?.querySelector('button[aria-label="Chat actions"]');
+      let deleteAction;
+
+      if (trigger) {
+        if (trigger.getAttribute('aria-expanded') !== 'true') {
+          // Radix dropdowns open on keyboard or pointerdown, not click alone.
+          trigger.focus();
+          trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        deleteAction = await waitFor(() => {
+          const menu = document.getElementById(trigger.getAttribute('aria-controls'));
+          return menu && menu.getAttribute('role') === 'menu' && menu.dataset.state === 'open'
+            ? findByText(menu, '[role="menuitem"]', /^delete(?: chat)?$/i)
+            : undefined;
+        }, url);
+      } else {
+        // Support the older layout with a direct Delete chat button.
+        deleteAction = findByText(document, 'button', /^delete chat$/i);
+      }
+
+      if (!deleteAction || location.href !== url) {
+        console.warn('[ChatGPT Delete] delete action not found');
+        return;
+      }
+      deleteAction.click();
+
+      const confirmBtn = await waitFor(() =>
+        findByText(document, '[role="dialog"] button, [role="alertdialog"] button', /^delete$/i), url);
+      if (confirmBtn && location.href === url) confirmBtn.click();
+      else console.warn('[ChatGPT Delete] confirmation button not found');
+    } finally {
+      deleting = false;
     }
   });
-
-  // Auto-confirm the delete popup when it appears
-  new MutationObserver(() => {
-    if (!isChatPage()) return;
-    const confirmBtn = findButtonByText(/^delete$/i);
-    if (confirmBtn) confirmBtn.click();
-  }).observe(document.body, { childList: true, subtree: true });
 })();
