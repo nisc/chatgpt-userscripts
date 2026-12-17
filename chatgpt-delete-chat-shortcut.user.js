@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Delete Chat Shortcut
 // @namespace    nisc
-// @version      2026.12.16-A
+// @version      2026.12.16-B
 // @description  Delete ChatGPT chat with only Cmd/Ctrl+Shift+Delete, auto-confirms popup
 // @homepageURL  https://github.com/nisc/chatgpt-userscripts/
 // @downloadURL  https://raw.githubusercontent.com/nisc/chatgpt-userscripts/main/chatgpt-delete-chat-shortcut.user.js
@@ -41,7 +41,7 @@
     if (e.key !== 'Delete' || !e[META] || !e.shiftKey || e.altKey) return;
 
     e.preventDefault();
-    if (deleting || e.repeat || document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+    if (deleting || e.repeat || document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"]')) return;
     deleting = true;
     const url = location.href;
 
@@ -74,13 +74,33 @@
         return;
       }
       deleteAction.click();
-
-      const confirmBtn = await waitFor(() =>
-        findByText(document, '[role="dialog"] button, [role="alertdialog"] button', /^delete$/i), url);
-      if (confirmBtn && location.href === url) confirmBtn.click();
-      else console.warn('[ChatGPT Delete] confirmation button not found');
     } finally {
       deleting = false;
     }
   });
+
+  // Auto-confirm chat deletion dialogs, including those opened by ChatGPT itself.
+  const confirmed = new WeakSet();
+  const confirmDeletion = () => {
+    const dialogs = document.querySelectorAll('[role="dialog"]:not([aria-modal="false"]), [role="alertdialog"]');
+    for (const dialog of dialogs) {
+      if (dialog.dataset.state === 'closed' || !dialog.getClientRects().length) continue;
+      const title = document.getElementById(dialog.getAttribute('aria-labelledby'));
+      if (!/^delete chat\??$/i.test(title?.textContent.trim() || '')) continue;
+
+      const button = findByText(dialog, 'button:not(:disabled):not([aria-disabled="true"])', /^delete(?: chat)?$/i);
+      if (button && !confirmed.has(button)) {
+        confirmed.add(button);
+        button.click();
+      }
+    }
+  };
+
+  new MutationObserver(confirmDeletion).observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['disabled', 'aria-disabled', 'data-state', 'aria-modal']
+  });
+  confirmDeletion();
 })();
