@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT Delete Chat Shortcut
 // @namespace    nisc
-// @version      2026.12.16-B
+// @version      2026.12.17-A
 // @description  Delete ChatGPT chat with only Cmd/Ctrl+Shift+Delete, auto-confirms popup
 // @homepageURL  https://github.com/nisc/chatgpt-userscripts/
 // @downloadURL  https://raw.githubusercontent.com/nisc/chatgpt-userscripts/main/chatgpt-delete-chat-shortcut.user.js
@@ -31,16 +31,20 @@
     }
   };
 
-  document.addEventListener('keydown', async e => {
+  window.addEventListener('keydown', async e => {
+    const isDeleteKey = e.key === 'Delete' || (IS_MAC && e.key === 'Backspace');
+    if (!isDeleteKey || !e[META] || !e.shiftKey || e.altKey) return;
     const chatId = location.pathname.match(/\/c\/([^/]+)\/?$/)?.[1];
     if ((!chatId && !location.search.includes('temporary-chat=true')) ||
         location.hash.startsWith('#settings')) return;
 
     const tgt = document.activeElement;
-    if (['INPUT', 'TEXTAREA'].includes(tgt.tagName) || tgt.isContentEditable) return;
-    if (e.key !== 'Delete' || !e[META] || !e.shiftKey || e.altKey) return;
+    // The floating composer can retain focus even when the chat is collapsed.
+    if (['INPUT', 'TEXTAREA'].includes(tgt.tagName) ||
+        (tgt.isContentEditable && !tgt.closest('[data-composer-markdown]'))) return;
 
     e.preventDefault();
+    e.stopImmediatePropagation();
     if (deleting || e.repeat || document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"]')) return;
     deleting = true;
     const url = location.href;
@@ -49,7 +53,17 @@
       // Find the sidebar row for this exact conversation, including project chats.
       const rows = Array.from(document.querySelectorAll('[data-sidebar-archive-chatgpt-id]'));
       const row = rows.find(el => el.dataset.sidebarArchiveChatgptId === chatId && el.getClientRects().length);
-      const trigger = row?.querySelector('button[aria-label="Chat actions"]');
+      let trigger = row?.querySelector('button[aria-label="Chat actions"]');
+
+      // The conversation title also opens its actions menu.
+      if (!trigger && chatId) {
+        const titleMenus = Array.from(document.querySelectorAll(
+          '[data-app-shell-main-titlebar="true"] button[data-chat-title-menu="true"]'
+        )).filter(button => button.getClientRects().length && !button.closest('[inert], [aria-hidden="true"]'));
+        if (titleMenus.length === 1 && (!row || titleMenus[0].textContent.trim() === row.getAttribute('aria-label'))) {
+          trigger = titleMenus[0];
+        }
+      }
       let deleteAction;
 
       if (trigger) {
@@ -77,7 +91,7 @@
     } finally {
       deleting = false;
     }
-  });
+  }, true);
 
   // Auto-confirm chat deletion dialogs, including those opened by ChatGPT itself.
   const confirmed = new WeakSet();
